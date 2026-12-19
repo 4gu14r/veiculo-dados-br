@@ -30,8 +30,8 @@ jobs:
           ENVIRONMENT: test
         run: pytest tests/ -v --tb=short
 
-  postgres-migrations:
-    name: PostgreSQL migrations
+  postgres-migrations-and-benchmark:
+    name: PostgreSQL migrations & benchmark
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -89,3 +89,19 @@ jobs:
           assert not missing, f"Missing migrated tables: {sorted(missing)}"
           print(f"PostgreSQL schema OK: {len(required)} required tables found.")
           PY
+
+      - name: Benchmark API and PostgreSQL query plans
+        env:
+          DATABASE_URL: postgresql+psycopg://vehicle_test:vehicle_test@localhost:5432/vehicle_test
+          ENVIRONMENT: benchmark
+          HTTP_CACHE_MAX_AGE_SECONDS: 60
+        run: python scripts/benchmark_api.py --rounds 10 --output benchmark-report.json
+
+      - name: Upload benchmark report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vehicle-api-benchmark
+          path: benchmark-report.json
+          if-no-files-found: ignore
+          retention-days: 30
