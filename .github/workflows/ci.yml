@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
 
 jobs:
@@ -29,3 +29,63 @@ jobs:
           DATABASE_URL: sqlite://
           ENVIRONMENT: test
         run: pytest tests/ -v --tb=short
+
+  postgres-migrations:
+    name: PostgreSQL migrations
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: vehicle_test
+          POSTGRES_USER: vehicle_test
+          POSTGRES_PASSWORD: vehicle_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U vehicle_test -d vehicle_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+
+      - name: Aplicar migrations em banco PostgreSQL vazio
+        env:
+          DATABASE_URL: postgresql+psycopg://vehicle_test:vehicle_test@localhost:5432/vehicle_test
+          ENVIRONMENT: test
+        run: alembic upgrade head
+
+      - name: Verificar schema migrado
+        env:
+          DATABASE_URL: postgresql+psycopg://vehicle_test:vehicle_test@localhost:5432/vehicle_test
+        run: |
+          python - <<'PY'
+          import os
+          from sqlalchemy import create_engine, inspect
+
+          engine = create_engine(os.environ["DATABASE_URL"])
+          tables = set(inspect(engine).get_table_names())
+          required = {
+              "marcas",
+              "modelos",
+              "modelos_anos",
+              "versoes",
+              "versoes_detalhes",
+              "scrape_erros",
+              "versoes_detalhes_historico",
+              "alembic_version",
+          }
+          missing = required - tables
+          assert not missing, f"Missing migrated tables: {sorted(missing)}"
+          print(f"PostgreSQL schema OK: {len(required)} required tables found.")
+          PY

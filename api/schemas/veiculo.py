@@ -1,4 +1,7 @@
-from pydantic import BaseModel, ConfigDict
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
 
 # ── Detalhe ────────────────────────────────────────────────────────────────────
 
@@ -45,6 +48,9 @@ class VersaoResumida(BaseModel):
     id: int
     versao: str
     url: str
+    fonte: str = "fichacompleta"
+    fonte_url: str | None = None
+    ultima_verificacao_em: datetime | None = None
 
 
 class VersaoCompleta(VersaoResumida):
@@ -63,7 +69,7 @@ class AnoResumido(BaseModel):
 
 
 class AnoComVersoes(AnoResumido):
-    versoes: list[VersaoResumida] = []
+    versoes: list[VersaoResumida] = Field(default_factory=list)
 
 
 # ── Modelo ─────────────────────────────────────────────────────────────────────
@@ -79,7 +85,7 @@ class ModeloResumido(BaseModel):
 
 
 class ModeloComAnos(ModeloResumido):
-    anos: list[AnoResumido] = []
+    anos: list[AnoResumido] = Field(default_factory=list)
 
 
 # ── Marca ──────────────────────────────────────────────────────────────────────
@@ -93,7 +99,7 @@ class MarcaResumida(BaseModel):
 
 
 class MarcaComModelos(MarcaResumida):
-    modelos: list[ModeloResumido] = []
+    modelos: list[ModeloResumido] = Field(default_factory=list)
 
 
 # ── Paginação ──────────────────────────────────────────────────────────────────
@@ -104,3 +110,16 @@ class Pagina(BaseModel):
     pagina: int
     limite: int
     paginas: int
+
+
+
+class VersaoDetalheHistoricoSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    versao_id: int
+    fonte: str
+    fonte_url: str | None = None
+    dados_anteriores: dict[str, Any]
+    dados_novos: dict[str, Any]
+    criado_em: datetime

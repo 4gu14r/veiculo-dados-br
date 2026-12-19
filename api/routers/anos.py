@@ -1,8 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from api.core.config import settings
 from api.core.database import get_db
+from api.core.pagination import paginate_scalars
+from api.core.rate_limit import limiter
 from api.models.veiculo import ModeloAno, Versao
 from api.schemas.veiculo import AnoResumido, VersaoResumida
 
@@ -14,7 +17,13 @@ router = APIRouter()
     response_model=AnoResumido,
     summary="Detalhe de um ano",
 )
-def detalhe_ano(ano_id: int, db: Session = Depends(get_db)):
+@limiter.limit(settings.RATE_LIMIT_DEFAULT)
+def detalhe_ano(
+    ano_id: int,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     ano = db.get(ModeloAno, ano_id)
     if not ano:
         raise HTTPException(status_code=404, detail="Ano não encontrado.")
@@ -25,10 +34,13 @@ def detalhe_ano(ano_id: int, db: Session = Depends(get_db)):
     "/{ano_id}/versoes",
     response_model=list[VersaoResumida],
     summary="Versões de um modelo/ano",
-    description="Retorna todas as versões disponíveis para este modelo no ano informado.",
+    description="Retorna versões disponíveis para o ano informado. Suporta paginação.",
 )
+@limiter.limit(settings.RATE_LIMIT_DEFAULT)
 def versoes_do_ano(
     ano_id: int,
+    request: Request,
+    response: Response,
     limite: int = Query(100, ge=1, le=200),
     pagina: int = Query(1, ge=1),
     db: Session = Depends(get_db),
@@ -40,7 +52,5 @@ def versoes_do_ano(
         select(Versao)
         .where(Versao.modelo_ano_id == ano_id)
         .order_by(Versao.versao)
-        .offset((pagina - 1) * limite)
-        .limit(limite)
     )
-    return db.scalars(stmt).all()
+    return paginate_scalars(db, stmt, pagina=pagina, limite=limite, response=response)

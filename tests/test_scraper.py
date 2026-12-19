@@ -3,6 +3,7 @@ Testes de unidade e integração do Scraper FichaCompleta.
 Garante que seletores HTML convertam os dados corretamente sem bater na rede.
 """
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -142,3 +143,68 @@ def test_detalhe_versao_parsing_completo(scraper):
     assert dados["comprimento_mm"] == 4790  # Converteu para int
     assert dados["largura_mm"] == 1777  # Validou o grupo de dimensões com sucesso
     assert dados["tanque_litros"] is None  # Campo ausente vira None de forma segura
+
+
+def test_numeric_parsing_handles_brazilian_thousands_and_decimals():
+    from scraper.sources.fichacompleta import _float, _int
+
+    assert _int("2.771 cm³") == 2771
+    assert _float("11,5 km/l") == 11.5
+    assert _float("1.234,50") == 1234.5
+    assert _float("1,234.50") == 1234.5
+    assert _int("1.600 kg") == 1600
+
+
+def test_version_listing_rejects_missing_container(scraper):
+    from scraper.base import ScrapeStructureError
+
+    soup = BeautifulSoup("<main>changed</main>", "html.parser")
+    with patch.object(FichaCompletaScraper, "get", return_value=soup):
+        with pytest.raises(ScrapeStructureError):
+            scraper.listar_versoes("https://www.fichacompleta.com.br/carros/audi/a4/")
+
+
+def test_detail_parser_rejects_unrecognized_structure(scraper):
+    from scraper.base import ScrapeStructureError
+
+    soup = BeautifulSoup(
+        '<div class="ent-spec-item"><span>Unknown</span><b>Unknown value</b></div>',
+        "html.parser",
+    )
+    with patch.object(FichaCompletaScraper, "get", return_value=soup):
+        with pytest.raises(ScrapeStructureError):
+            scraper.detalhe_versao(
+                "https://www.fichacompleta.com.br/carros/audi/a4-detalhe"
+            )
+
+
+
+FIXTURE_DIR = Path(__file__).parent / "fixtures"
+
+
+def _load_html_fixture(name: str) -> BeautifulSoup:
+    html = (FIXTURE_DIR / name).read_text(encoding="utf-8")
+    return BeautifulSoup(html, "html.parser")
+
+
+def test_saved_html_fixtures_cover_all_source_page_types(scraper):
+    brands = _load_html_fixture("brands.html")
+    models = _load_html_fixture("models.html")
+    versions = _load_html_fixture("versions.html")
+    details = _load_html_fixture("detail.html")
+
+    with patch.object(
+        FichaCompletaScraper,
+        "get",
+        side_effect=[brands, models, versions, details],
+    ):
+        parsed_brands = scraper.listar_marcas()
+        parsed_models = scraper.listar_modelos(parsed_brands[0]["url"])
+        parsed_versions = scraper.listar_versoes(parsed_models[0]["url"])
+        parsed_details = scraper.detalhe_versao(parsed_versions[0]["url"])
+
+    assert parsed_brands[0]["nome"] == "Audi"
+    assert parsed_models[0]["nome"] == "Audi A3"
+    assert parsed_versions[0]["ano"] == 2020
+    assert parsed_details["combustivel"] == "Flex"
+    assert parsed_details["cilindrada_cm3"] == 999
