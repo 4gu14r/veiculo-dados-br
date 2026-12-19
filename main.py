@@ -61,6 +61,8 @@ def create_app() -> FastAPI:
             "Retry-After",
             "X-RateLimit-Limit",
             "X-RateLimit-Remaining",
+            "ETag",
+            "Cache-Control",
         ],
     )
 
