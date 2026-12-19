@@ -18,7 +18,12 @@ router = APIRouter()
     summary="Detalhe de um ano",
 )
 @limiter.limit(settings.RATE_LIMIT_DEFAULT)
-def detalhe_ano(ano_id: int, request: Request, db: Session = Depends(get_db)):
+def detalhe_ano(
+    ano_id: int,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     ano = db.get(ModeloAno, ano_id)
     if not ano:
         raise HTTPException(status_code=404, detail="Ano não encontrado.")

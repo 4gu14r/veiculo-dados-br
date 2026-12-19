@@ -52,6 +52,7 @@ def listar_versoes(
 def historico_versao(
     versao_id: int,
     request: Request,
+    response: Response,
     limite: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
 ):
@@ -78,7 +79,12 @@ def historico_versao(
     ),
 )
 @limiter.limit(settings.RATE_LIMIT_DEFAULT)
-def detalhe_versao(versao_id: int, request: Request, db: Session = Depends(get_db)):
+def detalhe_versao(
+    versao_id: int,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     stmt = (
         select(Versao)
         .options(joinedload(Versao.detalhe))

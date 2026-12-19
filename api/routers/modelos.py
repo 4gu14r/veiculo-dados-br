@@ -42,7 +42,12 @@ def listar_modelos(
     summary="Detalhe de um modelo",
 )
 @limiter.limit(settings.RATE_LIMIT_DEFAULT)
-def detalhe_modelo(modelo_id: int, request: Request, db: Session = Depends(get_db)):
+def detalhe_modelo(
+    modelo_id: int,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     modelo = db.get(Modelo, modelo_id)
     if not modelo:
         raise HTTPException(status_code=404, detail="Modelo não encontrado.")

@@ -42,7 +42,12 @@ def listar_marcas(
     summary="Detalhe de uma marca",
 )
 @limiter.limit(settings.RATE_LIMIT_DEFAULT)
-def detalhe_marca(marca_id: int, request: Request, db: Session = Depends(get_db)):
+def detalhe_marca(
+    marca_id: int,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     marca = db.get(Marca, marca_id)
     if not marca:
         raise HTTPException(status_code=404, detail="Marca não encontrada.")
