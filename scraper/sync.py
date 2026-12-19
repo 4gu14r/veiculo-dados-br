@@ -56,6 +56,7 @@ class SyncStats:
     ignoradas_por_periodicidade: int = 0
     adiadas_por_limite: int = 0
     falhas: int = 0
+    source_policy_blocked: bool = False
     erros_pendentes: int = 0
     duracao_segundos: float = 0.0
 
@@ -308,6 +309,7 @@ def _write_github_summary(stats: SyncStats) -> None:
         f"| Skipped by refresh interval | {stats.ignoradas_por_periodicidade} |\n"
         f"| Deferred by per-run limit | {stats.adiadas_por_limite} |\n"
         f"| Failed items | {stats.falhas} |\n"
+        f"| Source policy gate | {'blocked' if stats.source_policy_blocked else 'approved'} |\n"
         f"| Pending scrape errors | {stats.erros_pendentes} |\n"
         f"| Duration (seconds) | {stats.duracao_segundos:.1f} |\n\n"
     )
@@ -319,6 +321,17 @@ def sync() -> SyncStats:
     """Run one sync, refreshing a bounded number of stale records per execution."""
     started = _now()
     stats = SyncStats()
+
+    if not settings.FICHACOMPLETA_SCRAPER_APPROVED:
+        stats.source_policy_blocked = True
+        stats.duracao_segundos = (_now() - started).total_seconds()
+        logger.warning(
+            "Scraping is disabled: set FICHACOMPLETA_SCRAPER_APPROVED=true only "
+            "after recording source permission and usage limits."
+        )
+        _write_github_summary(stats)
+        return stats
+
     db: Session = SessionLocal()
 
     refresh_days = max(1, settings.DETAIL_REFRESH_DAYS)
