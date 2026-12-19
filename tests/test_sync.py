@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from api.models.veiculo import (
     Marca,
@@ -79,7 +79,7 @@ def test_existing_sheet_is_updated_and_previous_snapshot_is_saved(db):
         modelo_ano_id=year.id,
         versao="Uno Attractive 1.0",
         url=_version_raw()["url"],
-        ultima_verificacao_em=datetime.now(timezone.utc) - timedelta(days=120),
+        ultima_verificacao_em=datetime.now(UTC) - timedelta(days=120),
     )
     db.add(version)
     db.flush()
