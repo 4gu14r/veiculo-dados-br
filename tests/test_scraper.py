@@ -3,6 +3,7 @@ Testes de unidade e integração do Scraper FichaCompleta.
 Garante que seletores HTML convertam os dados corretamente sem bater na rede.
 """
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -175,3 +176,35 @@ def test_detail_parser_rejects_unrecognized_structure(scraper):
             scraper.detalhe_versao(
                 "https://www.fichacompleta.com.br/carros/audi/a4-detalhe"
             )
+
+
+
+FIXTURE_DIR = Path(__file__).parent / "fixtures"
+
+
+def _load_html_fixture(name: str) -> BeautifulSoup:
+    html = (FIXTURE_DIR / name).read_text(encoding="utf-8")
+    return BeautifulSoup(html, "html.parser")
+
+
+def test_saved_html_fixtures_cover_all_source_page_types(scraper):
+    brands = _load_html_fixture("brands.html")
+    models = _load_html_fixture("models.html")
+    versions = _load_html_fixture("versions.html")
+    details = _load_html_fixture("detail.html")
+
+    with patch.object(
+        FichaCompletaScraper,
+        "get",
+        side_effect=[brands, models, versions, details],
+    ):
+        parsed_brands = scraper.listar_marcas()
+        parsed_models = scraper.listar_modelos(parsed_brands[0]["url"])
+        parsed_versions = scraper.listar_versoes(parsed_models[0]["url"])
+        parsed_details = scraper.detalhe_versao(parsed_versions[0]["url"])
+
+    assert parsed_brands[0]["nome"] == "Audi"
+    assert parsed_models[0]["nome"] == "Audi A3"
+    assert parsed_versions[0]["ano"] == 2020
+    assert parsed_details["combustivel"] == "Flex"
+    assert parsed_details["cilindrada_cm3"] == 999
