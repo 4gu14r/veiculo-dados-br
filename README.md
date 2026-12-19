@@ -208,6 +208,8 @@ Health endpoints are not cached. This HTTP validation reduces transferred bytes 
 repeat serialization at clients/proxies; it does not bypass database queries when a
 conditional request is validated.
 
+See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for the dated baseline, measured endpoint latencies, SQL statement counts, query-plan findings and cache results.
+
 A reproducible PostgreSQL benchmark is available:
 
 ~~~bash
