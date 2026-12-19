@@ -5,6 +5,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -73,10 +74,16 @@ class Versao(Base):
     versao: Mapped[str] = mapped_column(String(200), nullable=False)
     url: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    fonte: Mapped[str] = mapped_column(String(80), nullable=False, default="fichacompleta", server_default="fichacompleta")
+    fonte_url: Mapped[str | None] = mapped_column(Text)
+    ultima_verificacao_em: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     modelo_ano: Mapped["ModeloAno"] = relationship(back_populates="versoes")
     detalhe: Mapped["VersaoDetalhe"] = relationship(
         back_populates="versao", uselist=False, cascade="all, delete-orphan"
+    )
+    historico_detalhes: Mapped[list["VersaoDetalheHistorico"]] = relationship(
+        back_populates="versao", cascade="all, delete-orphan"
     )
 
 
@@ -129,3 +136,21 @@ class VersaoDetalhe(Base):
     )
 
     versao: Mapped["Versao"] = relationship(back_populates="detalhe")
+
+
+class VersaoDetalheHistorico(Base):
+    __tablename__ = "versoes_detalhes_historico"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    versao_id: Mapped[int] = mapped_column(
+        ForeignKey("versoes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    fonte: Mapped[str] = mapped_column(String(80), nullable=False)
+    fonte_url: Mapped[str | None] = mapped_column(Text)
+    dados_anteriores: Mapped[dict] = mapped_column(JSON, nullable=False)
+    dados_novos: Mapped[dict] = mapped_column(JSON, nullable=False)
+    criado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+
+    versao: Mapped["Versao"] = relationship(back_populates="historico_detalhes")
