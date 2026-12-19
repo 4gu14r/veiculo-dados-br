@@ -236,3 +236,56 @@ def test_version_response_includes_source_metadata(client, db):
     assert response.status_code == 200
     assert response.json()["fonte"] == "fichacompleta"
     assert response.json()["fonte_url"] == version.url
+
+
+def test_public_api_gets_include_etag_and_cache_policy(client, db):
+    criar_marca(db, "Fiat")
+    db.commit()
+
+    response = client.get("/api/v1/marcas")
+    assert response.status_code == 200
+    assert response.headers["etag"].startswith('"')
+    assert response.headers["cache-control"] == "public, max-age=60, must-revalidate"
+
+
+def test_if_none_match_returns_304_without_a_body(client, db):
+    criar_marca(db, "Fiat")
+    db.commit()
+
+    first = client.get("/api/v1/marcas")
+    second = client.get(
+        "/api/v1/marcas",
+        headers={"If-None-Match": first.headers["etag"]},
+    )
+
+    assert second.status_code == 304
+    assert second.content == b""
+    assert second.headers["etag"] == first.headers["etag"]
+
+
+def test_etag_changes_when_the_representation_changes(client, db):
+    criar_marca(db, "Fiat")
+    db.commit()
+    first = client.get("/api/v1/marcas")
+
+    criar_marca(db, "Ford")
+    db.commit()
+    second = client.get(
+        "/api/v1/marcas",
+        headers={"If-None-Match": first.headers["etag"]},
+    )
+
+    assert second.status_code == 200
+    assert second.headers["etag"] != first.headers["etag"]
+    assert len(second.json()) == 2
+
+
+def test_health_and_error_responses_are_not_cached(client):
+    health = client.get("/health")
+    missing = client.get("/api/v1/versoes/9999")
+
+    assert "etag" not in health.headers
+    assert "cache-control" not in health.headers
+    assert missing.status_code == 404
+    assert "etag" not in missing.headers
+    assert "cache-control" not in missing.headers

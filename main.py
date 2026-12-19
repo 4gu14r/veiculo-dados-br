@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from api.core.config import settings
 from api.core.database import get_db
+from api.core.http_cache import ConditionalGetCacheMiddleware
 from api.core.rate_limit import limiter
 from api.routers import anos, marcas, modelos, versoes
 
@@ -40,6 +41,12 @@ def create_app() -> FastAPI:
 
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+    # Keep CORS outside the cache middleware so 304 responses also receive CORS headers.
+    app.add_middleware(
+        ConditionalGetCacheMiddleware,
+        max_age_seconds=settings.HTTP_CACHE_MAX_AGE_SECONDS,
+    )
 
     app.add_middleware(
         CORSMiddleware,
