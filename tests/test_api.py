@@ -289,3 +289,18 @@ def test_health_and_error_responses_are_not_cached(client):
     assert missing.status_code == 404
     assert "etag" not in missing.headers
     assert "cache-control" not in missing.headers
+
+
+def test_cache_headers_are_exposed_to_cross_origin_browser_clients(client, db):
+    criar_marca(db, "Fiat")
+    db.commit()
+
+    response = client.get(
+        "/api/v1/marcas",
+        headers={"Origin": "https://frontend.example"},
+    )
+
+    assert response.status_code == 200
+    exposed = response.headers["access-control-expose-headers"].lower()
+    assert "etag" in exposed
+    assert "cache-control" in exposed
