@@ -214,7 +214,7 @@ A reproducible PostgreSQL benchmark is available:
 # Use a disposable PostgreSQL database, never your production DATABASE_URL.
 ENVIRONMENT=benchmark \
 DATABASE_URL=postgresql+psycopg://user:password@localhost:5432/vehicle_benchmark \
-python scripts/benchmark_api.py --rounds 10 --output benchmark-report.json
+python -m scripts.benchmark_api --rounds 10 --output benchmark-report.json
 ~~~
 
 The benchmark refuses non-test/non-benchmark environments and databases that already

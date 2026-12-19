@@ -95,7 +95,7 @@ jobs:
           DATABASE_URL: postgresql+psycopg://vehicle_test:vehicle_test@localhost:5432/vehicle_test
           ENVIRONMENT: benchmark
           HTTP_CACHE_MAX_AGE_SECONDS: 60
-        run: python scripts/benchmark_api.py --rounds 10 --output benchmark-report.json
+        run: python -m scripts.benchmark_api --rounds 10 --output benchmark-report.json
 
       - name: Upload benchmark report
         if: always()

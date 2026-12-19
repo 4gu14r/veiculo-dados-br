@@ -1,5 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from api.models.veiculo import (
     Marca,
     Modelo,
@@ -148,3 +150,25 @@ def test_unrecognized_scrape_is_not_persisted(db):
 
     assert result == "FALHA"
     assert db.query(Versao).count() == 0
+
+
+
+def test_live_sync_is_blocked_until_source_approval(monkeypatch):
+    import scraper.sync as sync_module
+
+    monkeypatch.setattr(
+        sync_module.settings,
+        "FICHACOMPLETA_SCRAPER_APPROVED",
+        False,
+    )
+    monkeypatch.setattr(
+        sync_module,
+        "SessionLocal",
+        lambda: pytest.fail("The scraper must not open the database while blocked."),
+    )
+
+    stats = sync_module.sync()
+
+    assert stats.source_policy_blocked is True
+    assert stats.marcas == 0
+    assert stats.falhas == 0

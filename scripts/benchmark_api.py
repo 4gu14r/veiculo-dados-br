@@ -2,7 +2,7 @@
 
 Run only against a disposable database:
     ENVIRONMENT=benchmark DATABASE_URL=postgresql+psycopg://... \
-        python scripts/benchmark_api.py --rounds 10 --output benchmark-report.json
+        python -m scripts.benchmark_api --rounds 10 --output benchmark-report.json
 
 The script refuses non-test/non-benchmark environments and non-empty databases.
 It seeds a deterministic synthetic catalogue, measures representative endpoints,
@@ -14,12 +14,9 @@ import argparse
 import json
 import math
 import statistics
-import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select, text
