@@ -142,3 +142,36 @@ def test_detalhe_versao_parsing_completo(scraper):
     assert dados["comprimento_mm"] == 4790  # Converteu para int
     assert dados["largura_mm"] == 1777  # Validou o grupo de dimensões com sucesso
     assert dados["tanque_litros"] is None  # Campo ausente vira None de forma segura
+
+
+def test_numeric_parsing_handles_brazilian_thousands_and_decimals():
+    from scraper.sources.fichacompleta import _float, _int
+
+    assert _int("2.771 cm³") == 2771
+    assert _float("11,5 km/l") == 11.5
+    assert _float("1.234,50") == 1234.5
+    assert _float("1,234.50") == 1234.5
+    assert _int("1.600 kg") == 1600
+
+
+def test_version_listing_rejects_missing_container(scraper):
+    from scraper.base import ScrapeStructureError
+
+    soup = BeautifulSoup("<main>changed</main>", "html.parser")
+    with patch.object(FichaCompletaScraper, "get", return_value=soup):
+        with pytest.raises(ScrapeStructureError):
+            scraper.listar_versoes("https://www.fichacompleta.com.br/carros/audi/a4/")
+
+
+def test_detail_parser_rejects_unrecognized_structure(scraper):
+    from scraper.base import ScrapeStructureError
+
+    soup = BeautifulSoup(
+        '<div class="ent-spec-item"><span>Unknown</span><b>Unknown value</b></div>',
+        "html.parser",
+    )
+    with patch.object(FichaCompletaScraper, "get", return_value=soup):
+        with pytest.raises(ScrapeStructureError):
+            scraper.detalhe_versao(
+                "https://www.fichacompleta.com.br/carros/audi/a4-detalhe"
+            )

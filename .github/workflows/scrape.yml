@@ -2,15 +2,19 @@ name: Scraper semanal
 
 on:
   schedule:
-    # Toda segunda-feira às 03:00 UTC (00:00 horário de Brasília)
+    # Every Monday at 00:00 in Brasilia.
     - cron: "0 3 * * 1"
   workflow_dispatch:
-    # Permite disparar manualmente pelo GitHub Actions
+
+concurrency:
+  group: vehicle-data-scraper
+  cancel-in-progress: false
 
 jobs:
   sync:
-    name: Sync de novos veículos
+    name: Sync de dados de veículos
     runs-on: ubuntu-latest
+    timeout-minutes: 180
 
     steps:
       - uses: actions/checkout@v4
@@ -26,4 +30,7 @@ jobs:
       - name: Rodar scraper incremental
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DETAIL_REFRESH_DAYS: 90
+          MAX_EXISTING_REFRESH_PER_RUN: 250
+          SCRAPER_REQUEST_DELAY: 1.5
         run: python -m scraper.sync

@@ -13,3 +13,11 @@ services:
         value: "8000"
       - key: CORS_ORIGINS
         value: '["*"]'
+      - key: RATE_LIMIT_DEFAULT
+        value: 120/minute
+      - key: DETAIL_REFRESH_DAYS
+        value: "90"
+      - key: MAX_EXISTING_REFRESH_PER_RUN
+        value: "250"
+      - key: SCRAPER_REQUEST_DELAY
+        value: "1.5"
