@@ -1,20 +1,28 @@
-"""
-Scraping incremental seguro — roda via GitHub Actions toda semana.
-Mantém os dados antigos intactos e apenas insere registros novos.
-"""
+"""Incremental and conservative synchronization for vehicle data."""
 
 import logging
+import os
 import sys
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-# Garante que o root do projeto está no path ao rodar via `python -m scraper.sync`
-sys.path.insert(0, ".")
-
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+sys.path.insert(0, ".")
+
+from api.core.config import settings
 from api.core.database import SessionLocal
 from api.models.scrape_erro import ScrapeErro
-from api.models.veiculo import Marca, Modelo, ModeloAno, Versao, VersaoDetalhe
+from api.models.veiculo import (
+    Marca,
+    Modelo,
+    ModeloAno,
+    Versao,
+    VersaoDetalhe,
+    VersaoDetalheHistorico,
+)
 from scraper.erros import registrar_erro, resolver_erro_se_existir
 from scraper.sources.fichacompleta import FichaCompletaScraper
 
@@ -25,122 +33,311 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+SOURCE_NAME = "fichacompleta"
+DETAIL_FIELDS = (
+    "combustivel", "tanque_litros", "consumo_cidade_alcool",
+    "consumo_cidade_gasolina", "consumo_estrada_alcool",
+    "consumo_estrada_gasolina", "cilindrada_cm3", "cilindros",
+    "velocidade_max_kmh", "zero_a_cem_segundos", "comprimento_mm",
+    "largura_mm", "altura_mm", "entre_eixos_mm", "peso_kg",
+    "porta_malas_litros", "cambio", "tracao", "suspensao_dianteira",
+    "suspensao_traseira", "freio_dianteiro", "freio_traseiro",
+)
+
+
+@dataclass
+class SyncStats:
+    marcas: int = 0
+    modelos: int = 0
+    versoes_encontradas: int = 0
+    inseridas: int = 0
+    atualizadas: int = 0
+    inalteradas_apos_verificacao: int = 0
+    ignoradas_por_periodicidade: int = 0
+    adiadas_por_limite: int = 0
+    falhas: int = 0
+    erros_pendentes: int = 0
+    duracao_segundos: float = 0.0
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
 
 def upsert_marca(db: Session, nome: str) -> tuple[Marca, bool]:
-    """Retorna a Marca e um booleano indicando se ela é NOVA no banco."""
-    nome_formatado = nome.strip().title()
-    marca = db.query(Marca).filter(func.lower(Marca.nome) == func.lower(nome_formatado)).first()
+    formatted = nome.strip().title()
+    marca = (
+        db.query(Marca)
+        .filter(func.lower(Marca.nome) == func.lower(formatted))
+        .first()
+    )
+    if marca:
+        return marca, False
 
-    if not marca:
-        marca = Marca(nome=nome_formatado)
-        db.add(marca)
-        db.flush()
-        return marca, True
-
-    return marca, False
+    marca = Marca(nome=formatted)
+    db.add(marca)
+    db.flush()
+    return marca, True
 
 
 def upsert_modelo(db: Session, marca_id: int, nome: str, url: str) -> tuple[Modelo, bool]:
-    """Retorna o Modelo e um booleano indicando se ele é NOVO no banco."""
-    nome_formatado = nome.strip().title()
+    formatted = nome.strip().title()
     modelo = (
         db.query(Modelo)
-        .filter(Modelo.marca_id == marca_id, func.lower(Modelo.nome) == func.lower(nome_formatado))
+        .filter(
+            Modelo.marca_id == marca_id,
+            func.lower(Modelo.nome) == func.lower(formatted),
+        )
         .first()
     )
+    if modelo:
+        if modelo.url != url:
+            modelo.url = url
+        return modelo, False
 
-    if not modelo:
-        modelo = Modelo(marca_id=marca_id, nome=nome_formatado, url=url)
-        db.add(modelo)
-        db.flush()
-        return modelo, True
-
-    return modelo, False
+    modelo = Modelo(marca_id=marca_id, nome=formatted, url=url)
+    db.add(modelo)
+    db.flush()
+    return modelo, True
 
 
 def upsert_ano(db: Session, modelo_id: int, ano: int) -> ModeloAno:
-    ma = db.query(ModeloAno).filter_by(modelo_id=modelo_id, ano=ano).first()
-    if not ma:
-        ma = ModeloAno(modelo_id=modelo_id, ano=ano)
-        db.add(ma)
+    record = db.query(ModeloAno).filter_by(modelo_id=modelo_id, ano=ano).first()
+    if record is None:
+        record = ModeloAno(modelo_id=modelo_id, ano=ano)
+        db.add(record)
         db.flush()
-    return ma
+    return record
+
+
+def _format_version_name(modelo: Modelo, raw_name: str) -> str:
+    name = raw_name.strip()
+    if name.casefold().startswith(modelo.nome.casefold()):
+        return name
+    return f"{modelo.nome} {name}"
+
+
+def _find_existing_version(
+    db: Session, year: ModeloAno, raw_name: str, formatted_name: str, url: str
+) -> Versao | None:
+    return (
+        db.query(Versao)
+        .filter(
+            Versao.modelo_ano_id == year.id,
+            or_(
+                Versao.url == url,
+                func.lower(Versao.versao) == func.lower(formatted_name),
+                func.lower(Versao.versao) == func.lower(raw_name),
+            ),
+        )
+        .first()
+    )
+
+
+def _is_due_for_refresh(version: Versao, now: datetime, refresh_days: int) -> bool:
+    checked_at = _aware(version.ultima_verificacao_em)
+    if version.detalhe is None or checked_at is None:
+        return True
+    return checked_at <= now - timedelta(days=refresh_days)
+
+
+def _validated_details(raw_details: dict) -> dict:
+    if not isinstance(raw_details, dict):
+        raise ValueError("The scraper did not return a detail dictionary.")
+
+    details = {field: raw_details.get(field) for field in DETAIL_FIELDS}
+    populated = [
+        value for value in details.values()
+        if value is not None and not (isinstance(value, str) and not value.strip())
+    ]
+    if not populated:
+        raise ValueError("The technical sheet contains no recognized non-empty values.")
+
+    for field, value in details.items():
+        if isinstance(value, str) and not value.strip():
+            details[field] = None
+
+    return details
+
+
+def _detail_snapshot(detail: VersaoDetalhe) -> dict:
+    return {field: getattr(detail, field) for field in DETAIL_FIELDS}
+
+
+def _update_existing_detail(
+    db: Session, version: Versao, scraped_details: dict, source_url: str
+) -> bool:
+    detail = version.detalhe
+    if detail is None:
+        db.add(VersaoDetalhe(versao_id=version.id, **scraped_details))
+        return True
+
+    before = _detail_snapshot(detail)
+    # Missing source values never erase previously stored values.
+    after = {
+        field: scraped_details[field] if scraped_details[field] is not None else before[field]
+        for field in DETAIL_FIELDS
+    }
+    changed = any(before[field] != after[field] for field in DETAIL_FIELDS)
+
+    if changed:
+        db.add(
+            VersaoDetalheHistorico(
+                versao_id=version.id,
+                fonte=SOURCE_NAME,
+                fonte_url=source_url,
+                dados_anteriores=before,
+                dados_novos=after,
+            )
+        )
+        for field, value in after.items():
+            setattr(detail, field, value)
+
+    return changed
 
 
 def _processar_versao(
-    db: Session, scraper: FichaCompletaScraper, marca: Marca, modelo: Modelo, versao_raw: dict
+    db: Session,
+    scraper: FichaCompletaScraper,
+    marca: Marca,
+    modelo: Modelo,
+    versao_raw: dict,
+    *,
+    now: datetime | None = None,
 ) -> str:
-    """
-    Processa uma versão de forma estritamente incremental.
-    Se já existir no banco, ignora completamente sem alterar o registro antigo.
-    """
-    versao_crua = versao_raw["versao"].strip()
+    """Insert a new version or safely refresh an existing technical sheet."""
+    now = now or _now()
+    raw_name = str(versao_raw.get("versao") or "").strip()
+    source_url = str(versao_raw.get("url") or "").strip()
+    year_value = versao_raw.get("ano")
 
-    # Padroniza como o nome DEVERIA ser caso precise ser inserido
-    if versao_crua.lower().startswith(modelo.nome.lower()):
-        versao_formatada = versao_crua
-    else:
-        versao_formatada = f"{modelo.nome} {versao_crua}"
+    if not raw_name or not source_url or not isinstance(year_value, int):
+        raise ValueError(f"Invalid version listing received: {versao_raw!r}")
 
-    contexto = f"{marca.nome} > {modelo.nome} > {versao_raw['ano']} > {versao_formatada}"
+    formatted_name = _format_version_name(modelo, raw_name)
+    context = f"{marca.nome} > {modelo.nome} > {year_value} > {formatted_name}"
 
     try:
-        ano = upsert_ano(db, modelo.id, versao_raw["ano"])
-
-        # Busca se a versão já existe por URL ou por nome (tanto o composto quanto o cru antigo)
-        existe = (
-            db.query(Versao)
-            .filter(
-                Versao.modelo_ano_id == ano.id,
-                (Versao.url == versao_raw["url"])
-                | (func.lower(Versao.versao) == func.lower(versao_formatada))
-                | (func.lower(Versao.versao) == func.lower(versao_crua)),
-            )
-            .first()
-        )
-
-        # 🛑 SE JÁ EXISTE, PARA AQUI. Não atualiza URL, não altera texto, não faz nada.
-        if existe:
-            return "DUPLICADO"
-
-        # Se REALMENTE NÃO EXISTE, faz o scrap dos detalhes e insere o registro novo
         with db.begin_nested():
-            detalhes = scraper.detalhe_versao(versao_raw["url"])
-
-            versao = Versao(
-                modelo_ano_id=ano.id,
-                versao=versao_formatada,
-                url=versao_raw["url"],
+            year = upsert_ano(db, modelo.id, year_value)
+            existing = _find_existing_version(
+                db, year, raw_name, formatted_name, source_url
             )
-            db.add(versao)
-            db.flush()
-            db.add(VersaoDetalhe(versao_id=versao.id, **detalhes))
+            scraped_details = _validated_details(scraper.detalhe_versao(source_url))
 
-        resolver_erro_se_existir(db, versao_raw["url"])
-        logger.info("🚗 Nova Versão Inserida: %s", contexto)
-        return "INSERIDO"
+            if existing is None:
+                version = Versao(
+                    modelo_ano_id=year.id,
+                    versao=formatted_name,
+                    url=source_url,
+                    fonte=SOURCE_NAME,
+                    fonte_url=source_url,
+                    ultima_verificacao_em=now,
+                )
+                db.add(version)
+                db.flush()
+                db.add(VersaoDetalhe(versao_id=version.id, **scraped_details))
+                result = "INSERIDA"
+            else:
+                url_changed = existing.url != source_url
+                if url_changed:
+                    conflicting = (
+                        db.query(Versao)
+                        .filter(Versao.url == source_url, Versao.id != existing.id)
+                        .first()
+                    )
+                    if conflicting:
+                        raise ValueError(
+                            f"Source URL is already assigned to another version: {source_url}"
+                        )
+                    existing.url = source_url
+
+                fields_changed = _update_existing_detail(
+                    db, existing, scraped_details, source_url
+                )
+                existing.fonte = SOURCE_NAME
+                existing.fonte_url = source_url
+                existing.ultima_verificacao_em = now
+                name_changed = existing.versao != formatted_name
+                if name_changed:
+                    existing.versao = formatted_name
+
+                result = (
+                    "ATUALIZADA"
+                    if fields_changed or url_changed or name_changed
+                    else "INALTERADA"
+                )
+
+            resolver_erro_se_existir(db, source_url)
+            db.flush()
+
+        logger.info("%s: %s", result, context)
+        return result
 
     except Exception as exc:
         registrar_erro(
-            db, url=versao_raw["url"], etapa="detalhe_versao", exc=exc, contexto=contexto
+            db,
+            url=source_url,
+            etapa="detalhe_versao",
+            exc=exc,
+            contexto=context,
         )
         return "FALHA"
 
 
-def sync() -> None:
+def _write_github_summary(stats: SyncStats) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+
+    result = (
+        "## Veículo Dados BR — scraper summary\n\n"
+        "| Metric | Result |\n|---|---:|\n"
+        f"| Brands discovered | {stats.marcas} |\n"
+        f"| Models discovered | {stats.modelos} |\n"
+        f"| Versions discovered | {stats.versoes_encontradas} |\n"
+        f"| New versions | {stats.inseridas} |\n"
+        f"| Updated technical sheets | {stats.atualizadas} |\n"
+        f"| Verified without changes | {stats.inalteradas_apos_verificacao} |\n"
+        f"| Skipped by refresh interval | {stats.ignoradas_por_periodicidade} |\n"
+        f"| Deferred by per-run limit | {stats.adiadas_por_limite} |\n"
+        f"| Failed items | {stats.falhas} |\n"
+        f"| Pending scrape errors | {stats.erros_pendentes} |\n"
+        f"| Duration (seconds) | {stats.duracao_segundos:.1f} |\n\n"
+    )
+    with Path(summary_path).open("a", encoding="utf-8") as summary:
+        summary.write(result)
+
+
+def sync() -> SyncStats:
+    """Run one sync, refreshing a bounded number of stale records per execution."""
+    started = _now()
+    stats = SyncStats()
     db: Session = SessionLocal()
-    novos = 0
-    falhas = 0
+
+    refresh_days = max(1, settings.DETAIL_REFRESH_DAYS)
+    refresh_limit = max(0, settings.MAX_EXISTING_REFRESH_PER_RUN)
+    refreshed_existing = 0
 
     try:
-        with FichaCompletaScraper(delay=1.5) as scraper:
+        with FichaCompletaScraper(delay=settings.SCRAPER_REQUEST_DELAY) as scraper:
+            # A failure or empty result here is critical; do not report a healthy run.
             marcas = scraper.listar_marcas()
-            logger.info("Total de marcas encontradas no site: %d", len(marcas))
+            if not marcas:
+                raise RuntimeError("The source returned no brands; refusing an empty sync.")
+            stats.marcas = len(marcas)
+            logger.info("Brands found: %d", stats.marcas)
 
             for marca_raw in marcas:
-                marca, marca_eh_nova = upsert_marca(db, marca_raw["nome"])
-                if marca_eh_nova:
-                    logger.info("✨ Nova Marca: %s", marca.nome)
+                marca, is_new_brand = upsert_marca(db, marca_raw["nome"])
+                if is_new_brand:
+                    logger.info("New brand: %s", marca.nome)
 
                 try:
                     modelos = scraper.listar_modelos(marca_raw["url"])
@@ -153,16 +350,18 @@ def sync() -> None:
                         exc=exc,
                         contexto=marca.nome,
                     )
+                    stats.falhas += 1
                     db.commit()
-                    falhas += 1
                     continue
 
+                stats.modelos += len(modelos)
+
                 for modelo_raw in modelos:
-                    modelo, modelo_eh_novo = upsert_modelo(
+                    modelo, is_new_model = upsert_modelo(
                         db, marca.id, modelo_raw["nome"], modelo_raw["url"]
                     )
-                    if modelo_eh_novo:
-                        logger.info("📦 Novo Modelo: %s > %s", marca.nome, modelo.nome)
+                    if is_new_model:
+                        logger.info("New model: %s > %s", marca.nome, modelo.nome)
 
                     try:
                         versoes = scraper.listar_versoes(modelo_raw["url"])
@@ -175,48 +374,80 @@ def sync() -> None:
                             exc=exc,
                             contexto=f"{marca.nome} > {modelo.nome}",
                         )
+                        stats.falhas += 1
                         db.commit()
-                        falhas += 1
                         continue
 
-                    model_novos = 0
-                    model_pulados = 0
+                    stats.versoes_encontradas += len(versoes)
+                    year_cache: dict[int, ModeloAno] = {}
 
-                    for versao_raw in versoes:
-                        status = _processar_versao(db, scraper, marca, modelo, versao_raw)
-                        if status == "INSERIDO":
-                            novos += 1
-                            model_novos += 1
-                        elif status == "FALHA":
-                            falhas += 1
-                        elif status == "DUPLICADO":
-                            model_pulados += 1
+                    for raw_version in versoes:
+                        year_value = raw_version["ano"]
+                        year = year_cache.get(year_value)
+                        if year is None:
+                            year = upsert_ano(db, modelo.id, year_value)
+                            year_cache[year_value] = year
 
-                    if model_pulados > 0:
-                        logger.info(
-                            "⏭️ %s > %s: %d versão(ões) mantida(s) do banco antigo (pulada(s))",
-                            marca.nome,
-                            modelo.nome,
-                            model_pulados,
+                        raw_name = str(raw_version.get("versao") or "").strip()
+                        formatted_name = _format_version_name(modelo, raw_name)
+                        existing = _find_existing_version(
+                            db,
+                            year,
+                            raw_name,
+                            formatted_name,
+                            str(raw_version.get("url") or ""),
                         )
+
+                        if existing is not None:
+                            if not _is_due_for_refresh(existing, _now(), refresh_days):
+                                stats.ignoradas_por_periodicidade += 1
+                                continue
+                            if refreshed_existing >= refresh_limit:
+                                stats.adiadas_por_limite += 1
+                                continue
+                            refreshed_existing += 1
+
+                        result = _processar_versao(
+                            db, scraper, marca, modelo, raw_version
+                        )
+                        if result == "INSERIDA":
+                            stats.inseridas += 1
+                        elif result == "ATUALIZADA":
+                            stats.atualizadas += 1
+                        elif result == "INALTERADA":
+                            stats.inalteradas_apos_verificacao += 1
+                        elif result == "FALHA":
+                            stats.falhas += 1
 
                     db.commit()
 
+                db.commit()
+
     except Exception:
         db.rollback()
-        logger.exception("Erro fatal durante o sync — execução interrompida")
+        logger.exception("Fatal scraper synchronization error.")
         raise
     finally:
-        pendentes = db.query(ScrapeErro).count()
+        try:
+            stats.erros_pendentes = db.query(ScrapeErro).count()
+        except Exception:
+            stats.erros_pendentes = -1
         db.close()
 
+    stats.duracao_segundos = (_now() - started).total_seconds()
     logger.info(
-        "Sync concluído — %d novas versões | %d falhas neste run | %d erros pendentes no total",
-        novos,
-        falhas,
-        pendentes,
+        "Sync finished: %s",
+        ", ".join(f"{key}={value}" for key, value in asdict(stats).items()),
     )
+    _write_github_summary(stats)
+    return stats
 
 
 if __name__ == "__main__":
-    sync()
+    result = sync()
+    if result.falhas:
+        logger.error(
+            "Sync completed with %d failures. GitHub Actions will mark this run as failed.",
+            result.falhas,
+        )
+        sys.exit(1)
