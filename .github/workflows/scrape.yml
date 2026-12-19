@@ -27,9 +27,10 @@ jobs:
       - name: Instalar dependências
         run: pip install -r requirements.txt
 
-      - name: Rodar scraper incremental
+      - name: Rodar scraper incremental (requires documented source approval)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          FICHACOMPLETA_SCRAPER_APPROVED: ${{ vars.FICHACOMPLETA_SCRAPER_APPROVED || 'false' }}
           DETAIL_REFRESH_DAYS: 90
           MAX_EXISTING_REFRESH_PER_RUN: 250
           SCRAPER_REQUEST_DELAY: 1.5

@@ -191,3 +191,50 @@ adequadas ao consumidor da API.
 
 MIT para o código-fonte. Os dados coletados permanecem sujeitos às condições e aos direitos
 da respectiva fonte de origem.
+
+
+## HTTP caching and performance
+
+Public GET /api/v1/* responses include a body-derived ETag and
+Cache-Control: public, max-age=60, must-revalidate by default. A client can send
+If-None-Match to receive 304 Not Modified when the serialized representation has
+not changed. The ETag changes automatically when the response body changes; this avoids
+a separate invalidation registry and prevents a stale representation from being treated
+as current after a successful data update.
+
+The default 60-second freshness window is intentionally short. Change it with
+HTTP_CACHE_MAX_AGE_SECONDS; set it to 0 to require revalidation on every request.
+Health endpoints are not cached. This HTTP validation reduces transferred bytes and
+repeat serialization at clients/proxies; it does not bypass database queries when a
+conditional request is validated.
+
+See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for the dated baseline, measured endpoint latencies, SQL statement counts, query-plan findings and cache results.
+
+A reproducible PostgreSQL benchmark is available:
+
+~~~bash
+# Use a disposable PostgreSQL database, never your production DATABASE_URL.
+ENVIRONMENT=benchmark \
+DATABASE_URL=postgresql+psycopg://user:password@localhost:5432/vehicle_benchmark \
+python -m scripts.benchmark_api --rounds 10 --output benchmark-report.json
+~~~
+
+The benchmark refuses non-test/non-benchmark environments and databases that already
+contain brands. It creates a synthetic catalogue, records endpoint latency and SQL
+statement counts, validates conditional GETs, and captures PostgreSQL
+EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) output. CI publishes the report as a
+30-day artifact named vehicle-api-benchmark.
+
+CI timings are a reproducible reference, not a production SLO. Do not add indexes or
+server-side response caches solely from this synthetic report. Repeat the measurement
+against a staging copy with production-like volume and inspect the query plans first.
+
+## Source approval gate
+
+Automated collection from FichaCompleta is disabled by default while its terms and
+redistribution permission remain unverified. The public API remains available for
+the records already stored. Do not enable the scraper by setting
+FICHACOMPLETA_SCRAPER_APPROVED=true until the source's permission, limits and
+attribution conditions have been confirmed and recorded in
+docs/DATA_SOURCES.md. In GitHub Actions, set the repository variable
+FICHACOMPLETA_SCRAPER_APPROVED to true only after that review.
