@@ -184,3 +184,55 @@ def test_listar_versoes_por_modelo_e_ano(client, db):
     r = client.get(f"/api/v1/versoes?modelo_id={modelo.id}&ano=2022")
     assert r.status_code == 200
     assert len(r.json()) == 2
+
+
+def test_brand_and_model_detail_routes(client, db):
+    marca = criar_marca(db)
+    modelo = criar_modelo(db, marca.id)
+    db.commit()
+
+    assert client.get(f"/api/v1/marcas/{marca.id}").json()["nome"] == "Fiat"
+    assert client.get(f"/api/v1/modelos/{modelo.id}").json()["nome"] == "Uno"
+    assert client.get("/api/v1/marcas/9999").status_code == 404
+    assert client.get("/api/v1/modelos/9999").status_code == 404
+
+
+def test_year_router_is_registered(client, db):
+    marca = criar_marca(db)
+    modelo = criar_modelo(db, marca.id)
+    year = criar_ano(db, modelo.id, 2024)
+    criar_versao(db, year.id, "1.0", "https://example.test/1.0")
+    db.commit()
+
+    assert client.get(f"/api/v1/anos/{year.id}").status_code == 200
+    assert len(client.get(f"/api/v1/anos/{year.id}/versoes").json()) == 1
+
+
+def test_list_endpoints_publish_pagination_headers(client, db):
+    criar_marca(db, "Fiat")
+    criar_marca(db, "Ford")
+    db.commit()
+
+    response = client.get("/api/v1/marcas?pagina=1&limite=1")
+    assert response.status_code == 200
+    assert len(response.json()) == 1
+    assert response.headers["x-total-count"] == "2"
+    assert response.headers["x-page"] == "1"
+    assert response.headers["x-page-limit"] == "1"
+    assert response.headers["x-total-pages"] == "2"
+
+
+def test_version_response_includes_source_metadata(client, db):
+    marca = criar_marca(db)
+    modelo = criar_modelo(db, marca.id)
+    year = criar_ano(db, modelo.id)
+    version = criar_versao(db, year.id)
+    version.fonte = "fichacompleta"
+    version.fonte_url = version.url
+    criar_detalhe(db, version.id)
+    db.commit()
+
+    response = client.get(f"/api/v1/versoes/{version.id}")
+    assert response.status_code == 200
+    assert response.json()["fonte"] == "fichacompleta"
+    assert response.json()["fonte_url"] == version.url

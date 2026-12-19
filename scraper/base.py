@@ -8,61 +8,61 @@ from bs4 import BeautifulSoup
 logger = logging.getLogger(__name__)
 
 HEADERS = {
-    "User-Agent": "veiculos-dados-br/2.0 (+https://github.com/4gu14r/veiculo-dados-br)",
+    "User-Agent": "veiculos-dados-br/2.1 (+https://github.com/4gu14r/veiculo-dados-br)",
     "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 }
 
 
-class BaseScraper(ABC):
-    """
-    Classe base para todos os scrapers.
+class ScrapeStructureError(RuntimeError):
+    """Raised when an HTTP response does not match the expected source page structure."""
 
-    Implementa:
-    - HTTP client configurado com headers e timeout adequados
-    - Delay entre requisições para não sobrecarregar o site
-    - Logging padronizado
-    - Context manager para fechar o client corretamente
-    """
+
+class BaseScraper(ABC):
+    """Shared HTTP client and interface for vehicle data scrapers."""
 
     def __init__(self, delay: float = 1.5):
-        self.delay = delay
+        self.delay = max(0.0, delay)
         self.client = httpx.Client(
             headers=HEADERS,
-            timeout=30,
+            timeout=httpx.Timeout(30.0, connect=10.0),
             follow_redirects=True,
+            transport=httpx.HTTPTransport(retries=2),
         )
 
     def get(self, url: str) -> BeautifulSoup:
-        time.sleep(self.delay)
+        if self.delay:
+            time.sleep(self.delay)
         logger.debug("GET %s", url)
         response = self.client.get(url)
         response.raise_for_status()
-        return BeautifulSoup(response.text, "lxml")
 
-    # ── Interface que cada scraper deve implementar ────────────────────────────
+        content_type = response.headers.get("content-type", "").lower()
+        if content_type and "html" not in content_type:
+            raise ScrapeStructureError(
+                f"Expected an HTML response from {url}, received {content_type!r}"
+            )
+
+        if not response.text.strip():
+            raise ScrapeStructureError(f"Empty HTML response from {url}")
+
+        return BeautifulSoup(response.text, "lxml")
 
     @abstractmethod
     def listar_marcas(self) -> list[dict]:
-        """Retorna lista de dicts com {nome, url}."""
-        ...
+        """Return dictionaries containing name and URL for each brand."""
 
     @abstractmethod
     def listar_modelos(self, marca_url: str) -> list[dict]:
-        """Retorna lista de dicts com {nome, url}."""
-        ...
+        """Return dictionaries containing name and URL for each model."""
 
     @abstractmethod
     def listar_versoes(self, modelo_url: str) -> list[dict]:
-        """Retorna lista de dicts com {versao, ano, url}."""
-        ...
+        """Return dictionaries containing version, year and URL."""
 
     @abstractmethod
     def detalhe_versao(self, versao_url: str) -> dict:
-        """Retorna dict com todos os campos da ficha técnica."""
-        ...
-
-    # ── Context manager ────────────────────────────────────────────────────────
+        """Return the technical fields extracted from one version page."""
 
     def __enter__(self):
         return self
