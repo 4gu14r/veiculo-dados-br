@@ -98,8 +98,8 @@ def seed_catalogue(db: Session) -> dict:
     )
     first_year = db.scalar(
         select(ModeloAno).where(
-            Modelo.modelo_id == first_model.id,
-            Modelo.ano == 2018,
+            ModeloAno.modelo_id == first_model.id,
+            ModeloAno.ano == 2018,
         )
     )
     first_version = db.scalar(
